@@ -1,20 +1,44 @@
-import React, { useState } from 'react';
+import React, { lazy, Suspense, useState } from 'react';
 import { AuthProvider, useAuth } from './features/auth/contexts/AuthContext';
-import { DataProvider } from './contexts/DataContext';
 import { FeedbackHost } from './components/ui/feedback';
 import { Login } from './features/auth/pages/Login';
 import { Register } from './features/auth/pages/Register';
 import { ForgotPassword } from './features/auth/pages/ForgotPassword';
 import { Home } from './features/landing';
-import {
-  AdminOverview, AdminTransactions, AdminMembers, AdminReports,
-  AdminMonthlyPayments, AdminCartera, AdminSystem, AdminCategories, AdminJersey,
-  AdminCompras, AdminInventario, AdminAsistencia, AdminFacturas,
-} from './pages/admin';
-import { SystemTab } from './pages/admin/AdminSystem';
-import { PortalOverview, PortalPayments, PortalSettings, PortalJersey } from './pages/portal';
+import type { SystemTab } from './pages/admin/AdminSystem';
 import { AdminLayout, AdminPage as AdminPageType } from './features/admin/components/AdminLayout';
+import { ErrorBoundary } from './utils/ErrorBoundary';
 import { AppPage } from './types/index';
+
+// Las páginas del panel se descargan la primera vez que se abren, cada una en su
+// propio archivo: el arranque no carga las 17 pantallas para mostrar una sola.
+// React.lazy espera un export default y las páginas exportan por nombre.
+const AdminOverview        = lazy(() => import('./pages/admin/AdminOverview').then(m => ({ default: m.AdminOverview })));
+const AdminTransactions    = lazy(() => import('./pages/admin/AdminTransactions').then(m => ({ default: m.AdminTransactions })));
+const AdminMembers         = lazy(() => import('./pages/admin/AdminMembers').then(m => ({ default: m.AdminMembers })));
+const AdminReports         = lazy(() => import('./pages/admin/AdminReports').then(m => ({ default: m.AdminReports })));
+const AdminCategories      = lazy(() => import('./pages/admin/AdminCategories').then(m => ({ default: m.AdminCategories })));
+const AdminSystem          = lazy(() => import('./pages/admin/AdminSystem').then(m => ({ default: m.AdminSystem })));
+const AdminMonthlyPayments = lazy(() => import('./pages/admin/AdminMonthlyPayments').then(m => ({ default: m.AdminMonthlyPayments })));
+const AdminCartera         = lazy(() => import('./pages/admin/AdminCartera').then(m => ({ default: m.AdminCartera })));
+const AdminJersey          = lazy(() => import('./pages/admin/AdminJersey').then(m => ({ default: m.AdminJersey })));
+const AdminCompras         = lazy(() => import('./pages/admin/AdminCompras').then(m => ({ default: m.AdminCompras })));
+const AdminInventario      = lazy(() => import('./pages/admin/AdminInventario').then(m => ({ default: m.AdminInventario })));
+const AdminAsistencia      = lazy(() => import('./pages/admin/AdminAsistencia').then(m => ({ default: m.AdminAsistencia })));
+const AdminFacturas        = lazy(() => import('./pages/admin/AdminFacturas').then(m => ({ default: m.AdminFacturas })));
+const PortalOverview       = lazy(() => import('./pages/portal/PortalOverview').then(m => ({ default: m.PortalOverview })));
+const PortalPayments       = lazy(() => import('./pages/portal/PortalPayments').then(m => ({ default: m.PortalPayments })));
+const PortalSettings       = lazy(() => import('./pages/portal/PortalSettings').then(m => ({ default: m.PortalSettings })));
+const PortalJersey         = lazy(() => import('./pages/portal/PortalJersey').then(m => ({ default: m.PortalJersey })));
+
+// Se ve dentro del panel mientras llega el archivo de la página.
+function CargandoPagina() {
+  return (
+    <div role="status" style={{ padding: '48px', textAlign: 'center', color: '#9ca3af', fontSize: '14px' }}>
+      Cargando…
+    </div>
+  );
+}
 
 type Page = AppPage;
 type AdminPage = AdminPageType;
@@ -118,7 +142,11 @@ function AppContent() {
           currentPage={currentAdminPage}
           onNavigate={(page: AdminPageType) => handleAdminNavigate(page)}
         >
-          {renderAdminContent()}
+          {/* La key reinicia el ErrorBoundary al cambiar de página: si un archivo
+              no llegó a descargarse, basta con volver a entrar para reintentar. */}
+          <ErrorBoundary key={currentAdminPage}>
+            <Suspense fallback={<CargandoPagina />}>{renderAdminContent()}</Suspense>
+          </ErrorBoundary>
         </AdminLayout>
       );
     }
@@ -141,7 +169,9 @@ function AppContent() {
         currentPage={currentPortalPage}
         onNavigate={(page: AdminPageType) => handlePortalNavigate(page)}
       >
-        {renderPortalContent()}
+        <ErrorBoundary key={currentPortalPage}>
+          <Suspense fallback={<CargandoPagina />}>{renderPortalContent()}</Suspense>
+        </ErrorBoundary>
       </AdminLayout>
     );
   }
@@ -163,10 +193,8 @@ function AppContent() {
 export default function App() {
   return (
     <AuthProvider>
-      <DataProvider>
-        <AppContent />
-        <FeedbackHost />
-      </DataProvider>
+      <AppContent />
+      <FeedbackHost />
     </AuthProvider>
   );
 }

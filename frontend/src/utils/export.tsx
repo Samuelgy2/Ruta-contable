@@ -1,6 +1,15 @@
-import { pdf } from '@react-pdf/renderer';
-import { ReportePDF, ReportePDFData, ComprobantePagoPDF, ComprobantePagoData } from './pdfDocuments';
+import type { ReportePDFData, ComprobantePagoData } from './pdfDocuments';
 import { toast } from '../components/ui/feedback';
+
+// El generador de PDF y sus plantillas se descargan sólo cuando alguien pide un
+// PDF: así no viajan con las páginas que ofrecen el botón.
+async function cargarPdf() {
+  const [{ pdf }, plantillas] = await Promise.all([
+    import('@react-pdf/renderer'),
+    import('./pdfDocuments'),
+  ]);
+  return { pdf, ReportePDF: plantillas.ReportePDF, ComprobantePagoPDF: plantillas.ComprobantePagoPDF };
+}
 
 export function exportToCSV(data: any[], filename: string) {
   if (data.length === 0) {
@@ -34,6 +43,7 @@ export function exportToJSON(data: any, filename: string) {
 // Reporte de la pantalla de Reportes en PDF (mismas filas que el CSV y el JSON).
 export async function exportReportePDF(reporte: ReportePDFData, filename: string) {
   try {
+    const { pdf, ReportePDF } = await cargarPdf();
     descargarBlob(await pdf(<ReportePDF {...reporte} />).toBlob(), filename);
   } catch (error) {
     console.error('Error generating PDF:', error);
@@ -59,6 +69,7 @@ function descargarBlob(blob: Blob, filename: string) {
 // Descarga el comprobante de un pago de la pasarela como PDF.
 export async function descargarComprobantePago(pago: ComprobantePagoData) {
   try {
+    const { pdf, ComprobantePagoPDF } = await cargarPdf();
     descargarBlob(await pdf(<ComprobantePagoPDF pago={pago} />).toBlob(), `comprobante-${pago.referencia}.pdf`);
   } catch (error) {
     console.error('Error al generar el comprobante:', error);

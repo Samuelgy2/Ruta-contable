@@ -2,7 +2,7 @@ import React, { useState, useCallback, useEffect } from 'react';
 import { useClubData } from '../../hooks/useClubData';
 import { formatCurrency, formatDateShort, hoyLocal } from '../../utils/format';
 import { exportToCSV, exportToJSON, exportReportePDF } from '../../utils/export';
-import { ColumnaReporte } from '../../utils/pdfDocuments';
+import type { ColumnaReporte } from '../../utils/pdfDocuments';
 import { API_URL } from '../../services/apiConfig';
 import { useToast, confirmar } from '../../components/ui/feedback';
 
