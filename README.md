@@ -33,9 +33,11 @@ Aplicación web full-stack para la gestión financiera y administrativa de un cl
 Ruta Contable gestiona los procesos contables y administrativos de un club:
 
 - **Panel de administración:** resumen financiero por periodo, transacciones (ingresos y egresos) con categorías, reportes por periodo y tipo (CSV, PDF y JSON), socios, mensualidades, cartera morosa con tipos de cartera (editar y anular), asistencia con umbrales de alerta configurables, jersey, compras, inventario con kardex de movimientos, facturación y datos del club.
-- **Usuarios y seguridad:** usuarios con rol Usuario o Administrador, recuperación de contraseña por correo, bloqueo de cuenta tras intentos fallidos y alertas del sistema para errores del servidor.
+- **Usuarios y seguridad:** usuarios con rol Usuario o Administrador, registro público con verificación del correo por código OTP, recuperación de contraseña por correo, bloqueo de cuenta tras intentos fallidos y alertas del sistema para errores del servidor.
+- **Registro de socios:** quien se registra desde la landing verifica su correo con un código OTP y queda como socio en estado `pendiente` hasta que el administrador lo aprueba. Un socio pendiente no genera mensualidades ni aparece en asistencia, jersey o cartera.
 - **Portal del socio:** consulta de pagos y documentos, y pago en línea con PayPal (solo entorno de pruebas).
-- **Landing editable:** página pública del club que el administrador puede editar desde el panel.
+- **Landing editable:** página pública del club, con sección de noticias, que el administrador puede editar desde el panel.
+- **Listados grandes:** transacciones y asistencia se paginan y filtran en el servidor; el resto de listados se pagina en el navegador.
 
 El proveedor de una compra o de una factura se registra como texto libre. No existe un módulo de proveedores (decisión D7 de la entrega: ver `docs/alineacion/DECISIONES_G1.md`).
 
@@ -68,7 +70,7 @@ El backend sigue un patrón de **rutas → controladores → PostgreSQL**, sin c
 | `middleware/auth.js` | Verifica el JWT, comprueba que el usuario siga activo y valida el rol (`requireAuth`, `requireAdmin`, `requireRole`). |
 | `controllers/` | Recibe la petición, valida los datos, aplica las reglas de negocio, ejecuta el SQL y responde. |
 | `services/paypalClient.js` | Cliente de la pasarela PayPal. |
-| `utils/` | JWT, formato y funciones auxiliares. |
+| `utils/` | JWT, formato, correo (API de Brevo y códigos OTP), datos del socio, rangos de fechas por periodo (`periodo.js`), paginación (`paginacion.js`) y funciones auxiliares. |
 | `db.js` | Un único `pg.Pool` compartido. No se usa ORM ni `@supabase/supabase-js`. |
 
 Decisión de diseño: el acceso a datos queda dentro de los controladores, con consultas SQL parametrizadas. Parte de la lógica de negocio vive en funciones de la base de datos (por ejemplo `registrar_pago_mensual` y `registrar_pago_cartera`), que los controladores invocan. Es una limitación conocida: separar una capa de modelos queda como mejora futura (ver [Limitaciones](#limitaciones-y-mejoras-pendientes)).
@@ -76,6 +78,8 @@ Decisión de diseño: el acceso a datos queda dentro de los controladores, con c
 ### Frontend: capas de responsabilidad
 
 `pages/` (pantallas) → `hooks/` (estado y datos) → `services/` (llamadas a la API) → `lib/` y `utils/`. La carpeta `features/` agrupa los módulos de autenticación, landing y administración, y `types/` contiene los tipos compartidos. La URL del backend se resuelve en un solo módulo: `frontend/src/services/apiConfig.ts`.
+
+Las pantallas del panel y del portal se cargan bajo demanda con `React.lazy`: cada una vive en su propio archivo y se descarga la primera vez que se abre. Mientras llega se muestra "Cargando…" y, si la descarga falla, un `ErrorBoundary` por página permite reintentar al volver a entrar. El antiguo `DataContext` (datos en `localStorage`) y sus datos semilla se retiraron: todas las pantallas leen de la API.
 
 ### Base de datos única
 
@@ -112,7 +116,7 @@ Existe **una sola base de datos, en Supabase**. No hay un Postgres local ni en D
 | cors | 2.8.6 | Control de acceso entre orígenes |
 | express-rate-limit | 8.x | Rate limiting |
 | morgan | 1.x | Logging de peticiones |
-| fetch (Node) + API de Brevo | — | Envío de correo por HTTPS (recuperación de contraseña); Render bloquea el SMTP |
+| fetch (Node) + API de Brevo | — | Envío de correo por HTTPS (código OTP de registro y recuperación de contraseña); Render bloquea el SMTP |
 | exceljs | 3.x | Excel de asistencia (la única exportación a Excel del sistema) |
 | nodemon | — | Hot-reload (solo desarrollo) |
 
@@ -123,8 +127,6 @@ Existe **una sola base de datos, en Supabase**. No hay un Postgres local ni en D
 | Supabase (Postgres 17) | Base de datos real del proyecto, `hfibhmntifttdududwpw` |
 | Vercel | Hosting del frontend estático |
 | Render | Hosting del backend (Node + Express) |
-
----
 
 ---
 
@@ -146,7 +148,7 @@ Copia `backend/.env.example` a `backend/.env` y completa los valores. Nunca suba
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | Sí | Conexión al pooler de Supabase. |
 | `DB_SSL` | No (true) | `false` solo para un Postgres local de pruebas. |
 | `JWT_SECRET` | Sí | Secreto aleatorio de 32 caracteres o más. |
-| `BREVO_API_KEY`, `BREVO_SENDER` | Para recuperar contraseña | Clave de la API de Brevo y remitente verificado en Brevo (sirve un Gmail). |
+| `BREVO_API_KEY`, `BREVO_SENDER` | Para el registro y la recuperación de contraseña | Clave de la API de Brevo y remitente verificado en Brevo (sirve un Gmail). |
 | `PAYPAL_BASE_URL`, `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, `PAYPAL_WEBHOOK_ID` | Sí | Solo entorno sandbox. El servidor no arranca sin estas cuatro. |
 | `CURRENCY`, `CLUB_NAME`, `FISCAL_YEAR` | No | Valores por defecto del resumen (`FISCAL_YEAR` toma el año en curso). |
 
@@ -195,11 +197,11 @@ cd backend && npm run crear-admin
 ```
 Ruta contable/
 ├─ backend/
-│   ├── controllers/       # lógica de cada módulo (18 controladores)
+│   ├── controllers/       # lógica de cada módulo (17 controladores)
 │   ├── routes/            # definición de endpoints (21 archivos)
 │   ├── middleware/        # auth.js: JWT, usuario activo y roles
 │   ├── services/          # paypalClient.js
-│   ├── utils/             # jwt, formato, ayudas
+│   ├── utils/             # jwt, correo, socio, periodo, paginación y ayudas
 │   ├── migrations/        # 0000_baseline.sql y migraciones .up/.down.sql
 │   ├── scripts/           # crear-admin.js
 │   ├── tests/             # pruebas con node --test
@@ -211,7 +213,7 @@ Ruta contable/
 │   │   ├── App.tsx / main.tsx
 │   │   ├── features/      # auth, landing, admin
 │   │   ├── pages/         # admin y portal
-│   │   ├── components/ · contexts/ · hooks/ · services/ · lib/ · utils/ · types/
+│   │   ├── components/ · hooks/ · services/ · lib/ · utils/ · types/
 │   ├── public/
 │   └── vite.config.ts
 ├─ docs/
@@ -219,7 +221,8 @@ Ruta contable/
 │   ├── bd/                # diccionario, ER y estándar de la base
 │   ├── matriz/            # matriz de requisitos v2
 │   ├── pruebas/           # planes de prueba, evidencia y anomalías
-│   └── fuentes/           # matriz original, plantillas y planes
+│   ├── fuentes/           # matriz original, plantillas y planes
+│   └── manual-tecnico.md · funciones-principales.md · diagrama-clases.md
 ├─ scripts/                # comprobadores de cobertura y de la matriz
 ├─ docker-compose.yml
 ├─ vercel.json
@@ -230,13 +233,15 @@ Ruta contable/
 
 ## Modelo de Datos
 
-El esquema `public` de Supabase tiene 34 tablas y 59 relaciones, con RLS activado en todas. La documentación se genera desde el catálogo de PostgreSQL y **no se edita a mano**:
+El esquema `public` de Supabase tiene 35 tablas y 59 relaciones, con RLS activado en todas. La documentación se genera desde el catálogo de PostgreSQL y **no se edita a mano**:
 
 - [`docs/bd/er.md`](docs/bd/er.md): diagrama entidad-relación (Mermaid).
 - [`docs/bd/diccionario.md`](docs/bd/diccionario.md): tablas, columnas, tipos, claves y comentarios.
 - [`docs/bd/bd-estandar.md`](docs/bd/bd-estandar.md): convenciones de nombres y decisiones de estandarización.
 - [`docs/bd/CAMBIOS.md`](docs/bd/CAMBIOS.md): registro de cambios de la base.
 - [`backend/migrations/0000_baseline.sql`](backend/migrations/0000_baseline.sql): estado base del esquema.
+
+`er.md` y `diccionario.md` todavía muestran 34 tablas: falta regenerarlos después de `20261121_registro_socio`, que agregó `registro_pendiente`.
 
 ### Migraciones
 
@@ -247,6 +252,9 @@ Cada cambio de esquema es un par versionado `AAAAMMDD_nombre.up.sql` / `.down.sq
 - **Proveedores:** la tabla `proveedores` se eliminó en dos fases (migraciones `20261105_proveedores_fase1_texto` y `fase2_eliminar`). `compra` y `factura` guardan el nombre en `proveedor_nombre` (texto). Un respaldo previo quedó en el esquema `respaldo`.
 - **Tablas sin uso en la API:** `camerino`, `poliza_salud` y `config_mensualidad` están documentadas como reserva para versiones futuras. La configuración mensual real usa `system_data.dia_vencimiento_default`.
 - **Columnas de pasarela:** la columna `proveedor` de `pagos_pasarela` guarda el nombre de la pasarela (`paypal`), no un proveedor de compras.
+- **Registro de socios:** `registro_pendiente` guarda el código OTP (hash bcrypt) y el token de registro (hash SHA-256) de un correo que aún no tiene cuenta. `socio.estado` admite `pendiente` (migración `20261121_registro_socio`).
+- **Microservicio de transacciones:** el microservicio Java (Spring Boot y bot de Telegram) entra con su propio rol, `microservicio_rt`, sin `BYPASSRLS`. Lee y escribe `transactions`, solo lee `categories` y tiene una política RLS en cada una de esas dos tablas (migración `20261128_rol_microservicio`). La contraseña del rol se asigna fuera de git.
+- **Índice de fechas:** `20261112_indice_transactions_fecha` crea `idx_transactions_fecha`, que usan los filtros de periodo. **Está pendiente de aplicar en Supabase.** El backend funciona sin él, solo que más lento a medida que crezca la tabla.
 - **Deriva registrada:** las columnas de `factura` (`id_socio`, `monto_pagado`, `nro_factura`, `fecha_emision`, `fecha_vencimiento`, `nit_club`) y cinco tablas se crearon fuera del historial de migraciones. Están en la línea base, pero falta registrarlas como migración (ver `docs/alineacion/origen_datos_factura.md`).
 
 ---
@@ -257,17 +265,17 @@ Rutas montadas en `server.js` bajo `/api` (con límite general de peticiones), m
 
 | Prefijo | Archivo de rutas | Función |
 |---|---|---|
-| `/api/auth` | `auth.js`, `forgotPassword.js` | Inicio de sesión, registro y recuperación de contraseña |
+| `/api/auth` | `auth.js`, `forgotPassword.js` | Inicio de sesión, registro con verificación del correo (`registro/solicitar-codigo`, `registro/verificar-codigo`, `register`) y recuperación de contraseña |
 | `/api/users` | `users.js` | Usuarios (administración) |
 | `/api/socios` | `Member.js` | Socios |
 | `/api/admin` | `admin.js` | Resumen financiero (`overview?anio=&mes=`, el mes en curso por defecto), cierre mensual, periodos cerrados y alertas del sistema |
 | `/api/admin/landing` | `landingAdmin.js` | Edición de la landing (administrador) |
 | `/api/landing` | `landing.js` | Landing pública |
-| `/api/transactions` | `Transaction.js` | Transacciones (filtros `anio`, `mes`, `fechaInicio` y `fechaFin`; 400 si la fecha final es menor que la inicial) |
+| `/api/transactions` | `Transaction.js` | Transacciones (filtros `anio`, `mes`, `fechaInicio` y `fechaFin`; 400 si la fecha final es menor que la inicial; paginación opcional con `page` y `limit`) |
 | `/api/compras` | `compras.js` | Compras y detalle de compra |
 | `/api/inventario` | `inventario.js` | Productos, categorías de producto y movimientos (kardex) |
-| `/api/cartera` | `cartera.js` | Cartera morosa y tipos de cartera (filtros `anio` y `mes`; un registro pagado solo admite editar concepto y observaciones) |
-| `/api/asistencia` | `asistencia.js` | Control de asistencia, alertas de inasistencia y Excel con el periodo consultado (`exportar-excel?fechaInicio=&fechaFin=`) |
+| `/api/cartera` | `cartera.js` | Cartera morosa y tipos de cartera (filtros `anio` y `mes`, 400 si no son válidos; un registro pagado solo admite editar concepto y observaciones) |
+| `/api/asistencia` | `asistencia.js` | Control de asistencia (búsqueda por socio con `search` y paginación opcional con `page` y `limit`), alertas de inasistencia y Excel con el periodo consultado (`exportar-excel?fechaInicio=&fechaFin=`) |
 | `/api/periodos` | `periodos.js` | Meses de periodo (tabla `meses_periodo`) |
 | `/api/pagos-mensuales` | `pagosMensuales.js` | Mensualidades |
 | `/api/categories` | `categories.js` | Categorías de ingresos y egresos |
@@ -277,6 +285,18 @@ Rutas montadas en `server.js` bajo `/api` (con límite general de peticiones), m
 | `/api/jersey` | `jersey.js` | Pedidos de jersey, con unidades solicitadas y entregadas por pedido |
 | `/api/facturas` | `facturas.js` | Facturas y detalle de factura |
 | `GET /health` | `server.js` | Estado del servidor y de la base de datos (503 si la base no responde) |
+
+### Paginación y filtros de periodo
+
+`GET /api/transactions` y `GET /api/asistencia` paginan en el servidor (`backend/utils/paginacion.js`):
+
+- Sin `page` ni `limit` responden la lista completa, como antes: los reportes, las exportaciones y los desplegables la necesitan entera.
+- Con alguno de los dos responden una página. `limit` vale 20 por defecto y como máximo 100. La respuesta añade `paginacion: { page, limit, total, totalPaginas }`.
+- El orden siempre termina en el `id`, para que dos páginas no repitan ni se salten filas.
+
+En el frontend, `hooks/usePaginacionServidor.ts` guarda la página actual y el total que devuelve el servidor, y vuelve a la primera página al cambiar un filtro.
+
+Los filtros `anio` y `mes` (`backend/utils/periodo.js`) se validan: `anio` entre 2000 y 2100 y `mes` entre 1 y 12, o la respuesta es 400. Con año se filtra por rango (`fecha >= inicio AND fecha < fin`) en lugar de `EXTRACT(...)` sobre la columna, para que PostgreSQL pueda usar el índice de `transactions.fecha`. Solo con mes, sin año, se mantiene `EXTRACT(MONTH ...)`. El mismo rango usan el resumen financiero, el cierre mensual manual y el cierre automático de `server.js`.
 
 ### Exportaciones
 
@@ -298,11 +318,11 @@ Los reportes financieros no se exportan a Excel. El detalle con archivos y líne
 |---|---|
 | Cabeceras | `helmet` |
 | CORS | Lista de orígenes desde `CORS_ORIGIN`; expone `Content-Disposition` para el nombre del Excel de asistencia |
-| Límite de peticiones | General en `/api`; inicio de sesión 10 por 15 min; registro 5 por 15 min; recuperación de contraseña 5 y 10 por 15 min |
+| Límite de peticiones | General en `/api`; inicio de sesión 10 por 15 min; registro 5 por 15 min; código de registro 5 y su verificación 10 por 15 min; recuperación de contraseña 5 y 10 por 15 min |
 | Contraseñas | bcrypt (coste 12 en inicio de sesión y registro; 10 para el código OTP) |
 | JWT | Expira a 1 día; se firma y verifica con algoritmo, emisor y audiencia fijos |
 | Cuenta | Bloqueo de 15 minutos tras 5 intentos fallidos; un usuario inactivo no inicia sesión; el middleware vuelve a consultar que el usuario siga activo |
-| Recuperación | El `reset_token` se guarda como hash SHA-256 |
+| Recuperación y registro | El `reset_token` y el token de registro se guardan como hash SHA-256; los códigos OTP, con bcrypt |
 | SQL | Consultas parametrizadas |
 | Arranque | Validación de variables obligatorias, de `TRUST_PROXY` y del esquema; sin DDL ni usuario sembrado |
 | Errores | Manejador global; los errores 5xx se registran en `alerta_sistema` y aparecen en la campana del panel |
@@ -317,13 +337,14 @@ El detalle de la auditoría está en [`docs/alineacion/seguridad.md`](docs/aline
 
 El rol `postgres.<project-ref>` que usa el pool tiene `rolbypassrls = true`: **ignora RLS siempre**. Por eso la autorización real vive en el middleware de Express (JWT y roles). Aun así, **todas las tablas de `public` tienen RLS activado**, de modo que la API de datos de Supabase (PostgREST) no las expone a un cliente anónimo.
 
+**Excepción: el microservicio Java.** Entra con el rol `microservicio_rt`, que no ignora RLS: solo ve `transactions` y `categories`, a través de políticas creadas para ese rol (ver [Particularidades](#particularidades)).
+
 **Si esto cambia:** si se agrega un cliente que hable directo con Supabase (frontend con `@supabase/supabase-js`, una edge function o un servicio con clave `anon` o `service_role`), RLS pasaría a ser la única barrera y las tablas necesitarían políticas reales antes de exponer esa vía.
 
 ### Limitaciones de seguridad conocidas
 
 - Los archivos `.env` estuvieron versionados antes del 5 de noviembre de 2026 y **siguen en el historial de git**. Se decidió no rotar las credenciales por tiempo de entrega: es un riesgo aceptado.
 - El token de sesión se guarda en `localStorage` y no hay refresh tokens ni protección CSRF.
-- El contenedor de producción (`backend/Dockerfile`) corre como root y sin healthcheck.
 
 ---
 
@@ -333,7 +354,17 @@ El rol `postgres.<project-ref>` que usa el pool tiene `rolbypassrls = true`: **i
 cd backend && npm test
 ```
 
-Usa el ejecutor nativo de Node (`node --test`). Los archivos de `backend/tests/` cubren JWT, la landing y los requisitos faltantes. La prueba de landing necesita un esquema temporal en Supabase y se niega a correr contra `public`: para activarla, define `TEST_ESQUEMA_TEMPORAL=1`.
+Usa el ejecutor nativo de Node (`node --test`). Los archivos de `backend/tests/`:
+
+| Archivo | Cubre | Base de datos |
+|---|---|---|
+| `jwt.test.js` | Firma y verificación del JWT | No |
+| `periodo-paginacion.test.js` | Rangos de fechas por periodo y paginación | No |
+| `rf-faltantes.test.js` | Requisitos funcionales faltantes | — |
+| `landing.test.js` | Landing editable | Esquema temporal en Supabase; se niega a correr contra `public`. Se activa con `TEST_ESQUEMA_TEMPORAL=1` |
+| `registro.test.js` | Registro con OTP, aprobación del socio pendiente, alta de usuarios con socio y noticias de la landing | Solo un PostgreSQL local desechable armado desde las migraciones. Se activa con `TEST_BD_LOCAL=1` y `TEST_DB_*` |
+
+**Ojo:** el `backend/.env` apunta a producción. Las pruebas con base de datos nunca deben correr contra Supabase.
 
 Los planes de prueba funcionales (casos, parámetros y casos límite) están en `docs/fuentes/planes/` y `docs/pruebas/`, con la evidencia en `docs/pruebas/evidencia/`.
 
@@ -372,9 +403,6 @@ import logo from '/images/logo/club-logo.png'
 4. El logo se aplica automáticamente en header, login y donde se use `<Logo />`
 
 Para logos vectoriales: guardar como `.svg` en la misma carpeta y actualizar la ruta en `Logo.tsx`.
-
----
-
 
 ---
 
@@ -443,23 +471,9 @@ const res = await fetch(`${API_URL}/admin/overview`, { ... });
 
 **No leas `import.meta.env.VITE_API_URL` en componentes nuevos.** Importa `API_URL` de `apiConfig.ts`. Antes había seis archivos resolviendo la URL por su cuenta con valores por defecto distintos, y parte de la aplicación acababa llamando a `http://localhost:3001` en producción, es decir al equipo de quien visitaba la página.
 
-### Checklist de despliegue
+### Tamaño del bundle
 
-- [ ] Root Directory de Vercel = `/`
-- [ ] `VITE_API_URL` configurada en Vercel + redeploy ejecutado
-- [ ] `CORS_ORIGIN` configurada en Render
-- [ ] Rutas internas (`/login`, `/admin`) cargan sin 404
-- [ ] `GET /health` del backend responde `OK` con `"db":"OK"` (devuelve 503 si la base no responde)
-- [ ] Variables del backend completas (ver [Variables de entorno](#variables-de-entorno)): sin las de PayPal o con `JWT_SECRET` ausente el servidor no arranca
-- [ ] El esquema de la base coincide con el esperado: al iniciar, `verificarEsquema()` en `server.js` compara tablas y columnas y detiene el arranque si falta alguna
-
-### Bundle grande (advertencia real del build)
-
-```
-assets/index-C_u4hTQW.js   1,938.82 kB │ gzip: 633.92 kB
-```
-
-Recomendación: code-splitting con lazy loading de rutas para bajar el chunk principal de 500 kB.
+Con las páginas cargadas bajo demanda, el archivo inicial pesa unos 336 kB (110 kB con gzip) y cada pantalla del panel queda en su propio archivo de 5 a 52 kB. `@react-pdf/renderer` se importa de forma dinámica en `utils/export.tsx`: su archivo (unos 1,46 MB, 491 kB con gzip) solo se descarga al generar un PDF. Vite sigue avisando que ese archivo supera los 500 kB; el aviso no afecta la carga inicial.
 
 ### Problemas comunes
 
@@ -473,9 +487,7 @@ Recomendación: code-splitting con lazy loading de rutas para bajar el chunk pri
 | Primera petición muy lenta | El plan gratuito de Render duerme el servicio tras un rato inactivo | Esperar al arranque en frío (~30 s) |
 | Base de datos no conectada | Variables del backend mal configuradas | Revisar `DB_HOST`/`DB_USER`/`DB_PASSWORD` en Render |
 | El backend se detiene al iniciar con un mensaje de esquema | Falta una tabla o columna que `verificarEsquema()` exige | Aplicar las migraciones pendientes de `backend/migrations/` en Supabase |
-
----
-
+| Un listado responde 400 "Periodo inválido" | `anio` fuera de 2000–2100 o `mes` fuera de 1–12 | Corregir los parámetros de la petición |
 
 ---
 
@@ -492,6 +504,9 @@ Recomendación: code-splitting con lazy loading de rutas para bajar el chunk pri
 | `docs/pruebas/` y `docs/fuentes/planes/` | Planes de prueba y evidencia |
 | `docs/fuentes/plantillas/` | Plantillas de los manuales y del plan de pruebas |
 | `docs/exportaciones-implementadas.md` | Inventario de las exportaciones (pantalla, función, endpoint, formato, archivo y línea) |
+| `docs/manual-tecnico.md` | Manual técnico: arquitectura, funciones principales, patrones de diseño y guía para hacer cambios |
+| `docs/funciones-principales.md` | Qué hace cada función importante del backend y del frontend, dónde vive y con qué se conecta |
+| `docs/diagrama-clases.md` | Diagrama de clases construido con los procesos de la matriz de requisitos v3 |
 
 ---
 
@@ -504,10 +519,9 @@ Recomendación: code-splitting con lazy loading de rutas para bajar el chunk pri
 - [ ] HTTPS propio, protección CSRF y refresh tokens.
 - [ ] Más pruebas automáticas de las reglas de negocio.
 - [ ] Documentación de la API con OpenAPI.
-- [ ] Code-splitting del frontend (el bundle principal supera 1,9 MB).
-- [ ] Contenedor de producción sin privilegios de root y con healthcheck.
+- [ ] Aplicar en Supabase la migración `20261112_indice_transactions_fecha` y regenerar `er.md` y `diccionario.md`.
+- [ ] Paginación en el servidor para el resto de listados (hoy solo transacciones y asistencia).
 - [ ] Anular un registro de cartera ya pagado (hoy responde 409: habría que anular también su transacción).
 - [ ] Ventana configurable para las alertas de asistencia (hoy fija en 30 días; los umbrales sí se configuran).
-- [ ] Retirar `DataContext` (`localStorage`), que ya no usa ninguna pantalla.
 
-**Última actualización:** 2026-11-07
+**Última actualización:** 2026-12-01
