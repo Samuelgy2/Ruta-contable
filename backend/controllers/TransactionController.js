@@ -1,4 +1,6 @@
 const pool = require('../db');
+const { leerPeriodo } = require('../utils/periodo');
+const { leerPaginacion, metaPaginacion } = require('../utils/paginacion');
 
 // Normaliza 'income'/'expense' (frontend legacy) → 'ingreso'/'gasto' (BD, columna transactions.tipo)
 function normalizeTipo(tipo) {
@@ -92,6 +94,11 @@ async function getAll(req, res) {
       return res.status(400).json({ success: false, message: 'La fecha final no puede ser menor que la fecha inicial' });
     }
 
+    const periodo = leerPeriodo(anio, mes);
+    if (periodo.error) {
+      return res.status(400).json({ success: false, message: periodo.error });
+    }
+
     let conditions = [];
     let params = [];
     let i = 1;
@@ -100,13 +107,14 @@ async function getAll(req, res) {
       conditions.push(`t.tipo = $${i++}`);
       params.push(normalizeTipo(tipo));
     }
-    if (mes) {
+    // Periodo como rango sobre la columna: así se usa el índice de transactions.fecha.
+    if (periodo.rango) {
+      conditions.push(`t.fecha >= $${i++} AND t.fecha < $${i++}`);
+      params.push(periodo.rango.inicio, periodo.rango.fin);
+    } else if (periodo.mes) {
+      // Solo mes, sin año (ese mes de cualquier año): no hay rango posible.
       conditions.push(`EXTRACT(MONTH FROM t.fecha) = $${i++}`);
-      params.push(parseInt(mes));
-    }
-    if (anio) {
-      conditions.push(`EXTRACT(YEAR FROM t.fecha) = $${i++}`);
-      params.push(parseInt(anio));
+      params.push(periodo.mes);
     }
     if (categoriaId) {
       conditions.push(`t.categoria_id = $${i++}`);
@@ -127,13 +135,35 @@ async function getAll(req, res) {
     }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    // t.id desempata: sin un orden total, dos páginas podrían repetir o saltarse filas.
+    const orden = 'ORDER BY t.fecha DESC, t.created_at DESC, t.id DESC';
 
-    const result = await pool.query(
-      `${SELECT_WITH_CATEGORY} ${where} ORDER BY t.fecha DESC, t.created_at DESC`,
-      params
-    );
+    // Sin ?page ni ?limit se responde la lista completa (reportes y exportaciones).
+    const paginacion = leerPaginacion(req.query);
+    if (!paginacion) {
+      const result = await pool.query(`${SELECT_WITH_CATEGORY} ${where} ${orden}`, params);
+      return res.json({ success: true, data: result.rows });
+    }
 
-    res.json({ success: true, data: result.rows });
+    const [total, result] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(*)::int AS total
+           FROM transactions t
+           LEFT JOIN categories c ON c.id = t.categoria_id
+           ${where}`,
+        params
+      ),
+      pool.query(
+        `${SELECT_WITH_CATEGORY} ${where} ${orden} LIMIT $${i++} OFFSET $${i++}`,
+        [...params, paginacion.limit, paginacion.offset]
+      ),
+    ]);
+
+    res.json({
+      success: true,
+      data: result.rows,
+      paginacion: metaPaginacion(paginacion, total.rows[0].total),
+    });
   } catch (error) {
     console.error('Error getAll transactions:', error);
     res.status(500).json({ success: false, message: 'Error al obtener transacciones' });

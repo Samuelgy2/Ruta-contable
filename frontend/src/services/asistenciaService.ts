@@ -1,12 +1,20 @@
 import api from './api';
 
 export const asistenciaService = {
-  getAll: async (params: { idSocio?: string | number; estado?: string; fechaInicio?: string; fechaFin?: string } = {}) => {
+  // Con page/limit el backend responde una sola página y añade `paginacion`
+  // ({ page, limit, total, totalPaginas }); sin ellos, la lista completa.
+  getAll: async (params: {
+    idSocio?: string | number; estado?: string; fechaInicio?: string; fechaFin?: string;
+    search?: string; page?: number; limit?: number;
+  } = {}) => {
     const qs = new URLSearchParams();
     if (params.idSocio) qs.set('idSocio', String(params.idSocio));
     if (params.estado) qs.set('estado', params.estado);
     if (params.fechaInicio) qs.set('fechaInicio', params.fechaInicio);
     if (params.fechaFin) qs.set('fechaFin', params.fechaFin);
+    if (params.search) qs.set('search', params.search);
+    if (params.page) qs.set('page', String(params.page));
+    if (params.limit) qs.set('limit', String(params.limit));
     const query = qs.toString() ? `?${qs.toString()}` : '';
     const response = await api.get(`/asistencia${query}`);
     return response.data;

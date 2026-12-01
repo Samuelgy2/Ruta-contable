@@ -4,6 +4,7 @@ const router  = express.Router();
 const pool    = require('../db');
 const { requireAdmin } = require('../middleware/auth');
 const { formatCurrency } = require('../utils/format');
+const { rangoMes } = require('../utils/periodo');
 
 router.get('/overview', requireAdmin, async (req, res) => {
   try {
@@ -23,16 +24,18 @@ router.get('/overview', requireAdmin, async (req, res) => {
       FROM socio
     `);
 
-    // Transacciones del mes
+    // Transacciones del mes. El periodo va como rango sobre la columna para
+    // que pueda usarse el índice de transactions.fecha.
+    const periodo = rangoMes(year, month);
     const txStats = await pool.query(`
       SELECT
         COALESCE(SUM(CASE WHEN tipo = 'ingreso' THEN monto ELSE 0 END), 0)  AS "monthlyIncome",
         COALESCE(SUM(CASE WHEN tipo = 'gasto'   THEN monto ELSE 0 END), 0)  AS "monthlyExpenses",
         COUNT(*)                                                              AS "totalTransactions"
       FROM transactions
-      WHERE date_trunc('month', fecha) = date_trunc('month', $1::date)
+      WHERE fecha >= $1 AND fecha < $2
         AND estado = 'confirmada'  -- RF-008/044: pendientes y anuladas no cuentan
-    `, [`${year}-${String(month).padStart(2, '0')}-01`]).catch(() => ({
+    `, [periodo.inicio, periodo.fin]).catch(() => ({
       rows: [{ monthlyIncome: 0, monthlyExpenses: 0, totalTransactions: 0 }]
     }));
 
@@ -146,13 +149,16 @@ router.post('/cierre-mensual', requireAdmin, async (req, res) => {
       });
     }
 
+    // Rango sobre la columna (fin exclusivo) para que se use el índice de transactions.fecha.
+    const rango = rangoMes(year, month);
+
     const incomeResult = await pool.query(
-      `SELECT COALESCE(SUM(monto), 0) as total FROM transactions WHERE tipo = 'ingreso' AND estado = 'confirmada' AND EXTRACT(MONTH FROM fecha) = $1 AND EXTRACT(YEAR FROM fecha) = $2`,
-      [month, year]
+      `SELECT COALESCE(SUM(monto), 0) as total FROM transactions WHERE tipo = 'ingreso' AND estado = 'confirmada' AND fecha >= $1 AND fecha < $2`,
+      [rango.inicio, rango.fin]
     );
     const expenseResult = await pool.query(
-      `SELECT COALESCE(SUM(monto), 0) as total FROM transactions WHERE tipo = 'gasto' AND estado = 'confirmada' AND EXTRACT(MONTH FROM fecha) = $1 AND EXTRACT(YEAR FROM fecha) = $2`,
-      [month, year]
+      `SELECT COALESCE(SUM(monto), 0) as total FROM transactions WHERE tipo = 'gasto' AND estado = 'confirmada' AND fecha >= $1 AND fecha < $2`,
+      [rango.inicio, rango.fin]
     );
 
     const ingresos = Number(incomeResult.rows[0].total);
@@ -194,8 +200,8 @@ router.post('/cierre-mensual', requireAdmin, async (req, res) => {
     }
 
     const transaccionesResult = await pool.query(
-      `SELECT id, tipo, monto, fecha, descripcion FROM transactions WHERE estado = 'confirmada' AND EXTRACT(MONTH FROM fecha) = $1 AND EXTRACT(YEAR FROM fecha) = $2 ORDER BY fecha DESC`,
-      [month, year]
+      `SELECT id, tipo, monto, fecha, descripcion FROM transactions WHERE estado = 'confirmada' AND fecha >= $1 AND fecha < $2 ORDER BY fecha DESC`,
+      [rango.inicio, rango.fin]
     );
 
     res.json({

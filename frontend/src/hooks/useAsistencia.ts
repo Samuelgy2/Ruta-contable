@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { asistenciaService } from '../services/asistenciaService';
 
 export interface AsistenciaItem {
@@ -22,12 +22,27 @@ export interface AlertaAsistencia {
   motivo: 'consecutiva' | 'acumulada';
 }
 
+// Filtros del listado; page y limit piden una sola página al backend.
+export interface FiltrosAsistencia {
+  idSocio?: string | number;
+  estado?: string;
+  fechaInicio?: string;
+  fechaFin?: string;
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
 interface UseAsistenciaResult {
+  /** Registros de la página pedida (o la lista completa si no se pagina). */
   asistencia: AsistenciaItem[];
+  /** Total de registros que cumplen los filtros, según el backend. */
+  total: number;
   alertas: AlertaAsistencia[];
   loading: boolean;
   error: string | null;
-  fetchAsistencia: (filtros?: { idSocio?: string | number; estado?: string; fechaInicio?: string; fechaFin?: string }) => Promise<void>;
+  /** Sin argumentos repite la última consulta (mismos filtros y página). */
+  fetchAsistencia: (filtros?: FiltrosAsistencia) => Promise<void>;
   fetchAlertas: () => Promise<void>;
   createAsistencia: (data: Partial<AsistenciaItem>) => Promise<{ success: boolean; message: string }>;
   updateAsistencia: (id: number, data: Partial<AsistenciaItem>) => Promise<{ success: boolean; message: string }>;
@@ -43,24 +58,37 @@ export interface ChecklistPayload {
 
 export function useAsistencia(): UseAsistenciaResult {
   const [asistencia, setAsistencia] = useState<AsistenciaItem[]>([]);
+  const [total, setTotal] = useState(0);
   const [alertas, setAlertas] = useState<AlertaAsistencia[]>([]);
+  // Sólo la primera carga: al cambiar de página se conserva la tabla visible.
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchAsistencia = useCallback(async (filtros: { idSocio?: string | number; estado?: string; fechaInicio?: string; fechaFin?: string } = {}) => {
+  // Última consulta, para que crear/editar/eliminar recarguen la misma página.
+  const ultimosFiltros = useRef<FiltrosAsistencia>({});
+  // Evita que una respuesta lenta pise a otra más reciente.
+  const peticion = useRef(0);
+
+  const fetchAsistencia = useCallback(async (filtros?: FiltrosAsistencia) => {
+    if (filtros) ultimosFiltros.current = filtros;
+    const id = ++peticion.current;
     try {
-      setLoading(true);
       setError(null);
-      const response = await asistenciaService.getAll(filtros);
+      const response = await asistenciaService.getAll(ultimosFiltros.current);
+      if (id !== peticion.current) return;
       if (response.success) {
-        setAsistencia(response.data || []);
+        const filas: AsistenciaItem[] = response.data || [];
+        setAsistencia(filas);
+        setTotal(response.paginacion?.total ?? filas.length);
       } else {
         setError(response.message || 'Error al cargar asistencia');
       }
     } catch (err: any) {
-      setError(err.response?.data?.message || err.message || 'Error al cargar asistencia');
+      if (id === peticion.current) {
+        setError(err.response?.data?.message || err.message || 'Error al cargar asistencia');
+      }
     } finally {
-      setLoading(false);
+      if (id === peticion.current) setLoading(false);
     }
   }, []);
 
@@ -73,7 +101,8 @@ export function useAsistencia(): UseAsistenciaResult {
     }
   }, []);
 
-  useEffect(() => { fetchAsistencia(); fetchAlertas(); }, [fetchAsistencia, fetchAlertas]);
+  // El listado lo pide la vista con sus filtros y su página; aquí sólo las alertas.
+  useEffect(() => { fetchAlertas(); }, [fetchAlertas]);
 
   const createAsistencia = async (data: Partial<AsistenciaItem>) => {
     try {
@@ -131,5 +160,5 @@ export function useAsistencia(): UseAsistenciaResult {
     }
   };
 
-  return { asistencia, alertas, loading, error, fetchAsistencia, fetchAlertas, createAsistencia, updateAsistencia, removeAsistencia, saveChecklist };
+  return { asistencia, total, alertas, loading, error, fetchAsistencia, fetchAlertas, createAsistencia, updateAsistencia, removeAsistencia, saveChecklist };
 }

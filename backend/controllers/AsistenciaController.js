@@ -1,5 +1,6 @@
 const pool = require('../db');
 const ExcelJS = require('exceljs');
+const { leerPaginacion, metaPaginacion } = require('../utils/paginacion');
 
 const fechaIsoValida = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
 
@@ -12,7 +13,7 @@ const SELECT_WITH_SOCIO = `
 // GET /api/asistencia (RF-065: visualizar)
 async function getAll(req, res) {
   try {
-    const { idSocio, estado, fechaInicio, fechaFin } = req.query;
+    const { idSocio, estado, fechaInicio, fechaFin, search = '' } = req.query;
 
     let conditions = [];
     let params = [];
@@ -34,15 +35,41 @@ async function getAll(req, res) {
       conditions.push(`a.fecha <= $${i++}`);
       params.push(fechaFin);
     }
+    if (search) {
+      conditions.push(`s.nombre ILIKE $${i++}`);
+      params.push(`%${search}%`);
+    }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    // id_asistencia desempata: sin un orden total, dos páginas podrían repetir o saltarse filas.
+    const orden = 'ORDER BY a.fecha DESC, a.id_asistencia DESC';
 
-    const result = await pool.query(
-      `${SELECT_WITH_SOCIO} ${where} ORDER BY a.fecha DESC`,
-      params
-    );
+    // Sin ?page ni ?limit se responde la lista completa.
+    const paginacion = leerPaginacion(req.query);
+    if (!paginacion) {
+      const result = await pool.query(`${SELECT_WITH_SOCIO} ${where} ${orden}`, params);
+      return res.json({ success: true, data: result.rows });
+    }
 
-    res.json({ success: true, data: result.rows });
+    const [total, result] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(*)::int AS total
+           FROM asistencia a
+           LEFT JOIN socio s ON s.id_socio = a.id_socio
+           ${where}`,
+        params
+      ),
+      pool.query(
+        `${SELECT_WITH_SOCIO} ${where} ${orden} LIMIT $${i++} OFFSET $${i++}`,
+        [...params, paginacion.limit, paginacion.offset]
+      ),
+    ]);
+
+    res.json({
+      success: true,
+      data: result.rows,
+      paginacion: metaPaginacion(paginacion, total.rows[0].total),
+    });
   } catch (error) {
     console.error('Error getAll asistencia:', error);
     res.status(500).json({ success: false, message: 'Error al obtener asistencia' });

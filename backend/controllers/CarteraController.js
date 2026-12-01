@@ -1,4 +1,5 @@
 const pool = require('../db');
+const { leerPeriodo } = require('../utils/periodo');
 
 // Vocabulario de transactions.metodo_pago (CHECK en la BD).
 const METODOS_PAGO_VALIDOS = ['efectivo', 'transferencia', 'tarjeta', 'cheque'];
@@ -15,6 +16,11 @@ async function getAll(req, res) {
   try {
     const { estado, idSocio, anio, mes, search = '' } = req.query;
 
+    const periodo = leerPeriodo(anio, mes);
+    if (periodo.error) {
+      return res.status(400).json({ success: false, message: periodo.error });
+    }
+
     let conditions = [];
     let params = [];
     let i = 1;
@@ -23,14 +29,14 @@ async function getAll(req, res) {
       conditions.push(`c.estado = $${i++}`);
       params.push(estado);
     }
-    // Periodo (RF-023): mismo criterio que GET /api/transactions?anio=&mes=
-    if (anio) {
-      conditions.push(`EXTRACT(YEAR FROM c.fecha) = $${i++}`);
-      params.push(parseInt(anio));
-    }
-    if (mes) {
+    // Periodo (RF-023): mismo criterio que GET /api/transactions?anio=&mes=,
+    // como rango sobre la columna para que pueda usarse un índice.
+    if (periodo.rango) {
+      conditions.push(`c.fecha >= $${i++} AND c.fecha < $${i++}`);
+      params.push(periodo.rango.inicio, periodo.rango.fin);
+    } else if (periodo.mes) {
       conditions.push(`EXTRACT(MONTH FROM c.fecha) = $${i++}`);
-      params.push(parseInt(mes));
+      params.push(periodo.mes);
     }
     if (idSocio) {
       conditions.push(`c.id_socio = $${i++}`);

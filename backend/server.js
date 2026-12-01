@@ -22,6 +22,7 @@ const dns = require('dns').promises;
   const morgan    = require('morgan');
 
   const pool           = require('./db');
+  const { rangoMes }   = require('./utils/periodo');
   const authRoutes         = require('./routes/auth');
   const usersRoutes        = require('./routes/users');
   const forgotPasswordRoutes = require('./routes/forgotPassword');
@@ -254,16 +255,19 @@ const dns = require('dns').promises;
         const yearNum  = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
         const monthName = MONTH_NAMES[monthNum - 1];
 
+        // Rango sobre la columna (fin exclusivo) para que se use el índice de transactions.fecha.
+        const rango = rangoMes(yearNum, monthNum);
+
         const [inc, exp] = await Promise.all([
           pool.query(
             `SELECT COALESCE(SUM(monto),0) AS total FROM transactions
-             WHERE tipo = 'ingreso' AND estado = 'confirmada' AND EXTRACT(MONTH FROM fecha)=$1 AND EXTRACT(YEAR FROM fecha)=$2`,
-            [monthNum, yearNum]
+             WHERE tipo = 'ingreso' AND estado = 'confirmada' AND fecha >= $1 AND fecha < $2`,
+            [rango.inicio, rango.fin]
           ),
           pool.query(
             `SELECT COALESCE(SUM(monto),0) AS total FROM transactions
-             WHERE tipo = 'gasto' AND estado = 'confirmada' AND EXTRACT(MONTH FROM fecha)=$1 AND EXTRACT(YEAR FROM fecha)=$2`,
-            [monthNum, yearNum]
+             WHERE tipo = 'gasto' AND estado = 'confirmada' AND fecha >= $1 AND fecha < $2`,
+            [rango.inicio, rango.fin]
           ),
         ]);
 

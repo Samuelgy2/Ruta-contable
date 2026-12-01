@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { usePaginacion } from '../../hooks/usePaginacion';
+import { usePaginacionServidor } from '../../hooks/usePaginacionServidor';
 import { Paginacion } from '../../components/ui/Paginacion';
 import { useAsistencia, AsistenciaItem } from '../../hooks/useAsistencia';
 import { useSocios } from '../../hooks/useSocios';
@@ -78,7 +78,7 @@ function getToken(): string {
 }
 
 export function AdminAsistencia({ onNavigate }: AdminAsistenciaProps) {
-  const { asistencia, alertas, loading, fetchAsistencia, fetchAlertas, createAsistencia, updateAsistencia, removeAsistencia, saveChecklist } = useAsistencia();
+  const { asistencia, total, alertas, loading, fetchAsistencia, fetchAlertas, createAsistencia, updateAsistencia, removeAsistencia, saveChecklist } = useAsistencia();
   const { socios } = useSocios();
   const [searchTerm, setSearchTerm] = useState('');
   const [filterEstado, setFilterEstado] = useState<string>('all');
@@ -132,17 +132,30 @@ export function AdminAsistencia({ onNavigate }: AdminAsistenciaProps) {
     }
   };
 
+  // ── Filtros y paginación: los resuelve el backend ───────────────────────────
+  const pagAsistencia = usePaginacionServidor();
+  const { pagina, tamano, setTotal, reiniciar } = pagAsistencia;
+
+  // El texto de búsqueda viaja al servidor: se espera a que se deje de escribir.
+  const [busqueda, setBusqueda] = useState('');
   useEffect(() => {
-    const t = setTimeout(() => fetchAsistencia({
+    const t = setTimeout(() => { setBusqueda(searchTerm.trim()); reiniciar(); }, 400);
+    return () => clearTimeout(t);
+  }, [searchTerm, reiniciar]);
+
+  useEffect(() => {
+    void fetchAsistencia({
       estado: filterEstado === 'all' ? undefined : filterEstado,
       fechaInicio: fechaInicio || undefined,
       fechaFin: fechaFin || undefined,
-    }), 400);
-    return () => clearTimeout(t);
-  }, [filterEstado, fechaInicio, fechaFin, fetchAsistencia]);
+      search: busqueda || undefined,
+      page: pagina,
+      limit: tamano,
+    });
+  }, [filterEstado, fechaInicio, fechaFin, busqueda, pagina, tamano, fetchAsistencia]);
 
-  const filtered = asistencia.filter(a => (a.socio_nombre ?? '').toLowerCase().includes(searchTerm.toLowerCase()));
-  const pagAsistencia = usePaginacion(filtered);
+  // El total llega con cada respuesta; si la página quedó fuera de rango, retrocede.
+  useEffect(() => { setTotal(total); }, [total, setTotal]);
 
   const sociosActivos = socios.filter(s => s.estado === 'activo');
   const editingSocioNombre = editingId !== null
@@ -368,7 +381,7 @@ export function AdminAsistencia({ onNavigate }: AdminAsistenciaProps) {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
           <div>
             <h3 style={{ margin: 0, fontSize: '20px', fontWeight: '700', color: '#1f2937' }}>Asistencia</h3>
-            <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#6b7280' }}>{asistencia.length} registro{asistencia.length !== 1 ? 's' : ''}</p>
+            <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#6b7280' }}>{total} registro{total !== 1 ? 's' : ''}</p>
           </div>
           <div style={{ display: 'flex', gap: '10px' }}>
             <button onClick={() => { void handleExport(); }} disabled={exporting} style={{ padding: '11px 18px', borderRadius: '10px', border: '1.5px solid #e5e7eb', backgroundColor: 'white', color: '#374151', fontSize: '14px', fontWeight: '600', cursor: exporting ? 'default' : 'pointer' }}>
@@ -412,15 +425,15 @@ export function AdminAsistencia({ onNavigate }: AdminAsistenciaProps) {
 
         <div style={{ display: 'flex', gap: '16px', marginBottom: '20px', flexWrap: 'wrap' }}>
           <input type="text" placeholder="Buscar por socio..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} style={{ ...inputStyle, flex: 1, minWidth: '200px' }} />
-          <select value={filterEstado} onChange={e => setFilterEstado(e.target.value)} style={{ ...inputStyle, width: '160px' }}>
+          <select value={filterEstado} onChange={e => { setFilterEstado(e.target.value); reiniciar(); }} style={{ ...inputStyle, width: '160px' }}>
             <option value="all">Todos los estados</option>
             <option value="Presente">Presente</option>
             <option value="Ausente">Ausente</option>
             <option value="Justificado">Justificado</option>
             <option value="Tarde">Tarde</option>
           </select>
-          <input type="date" value={fechaInicio} onChange={e => setFechaInicio(e.target.value)} style={{ ...inputStyle, width: '160px' }} />
-          <input type="date" value={fechaFin} onChange={e => setFechaFin(e.target.value)} style={{ ...inputStyle, width: '160px' }} />
+          <input type="date" value={fechaInicio} onChange={e => { setFechaInicio(e.target.value); reiniciar(); }} style={{ ...inputStyle, width: '160px' }} />
+          <input type="date" value={fechaFin} onChange={e => { setFechaFin(e.target.value); reiniciar(); }} style={{ ...inputStyle, width: '160px' }} />
         </div>
 
         <div style={{ backgroundColor: 'white', borderRadius: '14px', border: '1px solid #e5e7eb', overflow: 'hidden' }}>
@@ -435,9 +448,9 @@ export function AdminAsistencia({ onNavigate }: AdminAsistenciaProps) {
             <tbody>
               {loading ? (
                 <tr><td colSpan={6} style={{ textAlign: 'center', padding: '32px', color: '#9ca3af' }}>Cargando...</td></tr>
-              ) : filtered.length === 0 ? (
+              ) : asistencia.length === 0 ? (
                 <tr><td colSpan={6} style={{ textAlign: 'center', padding: '32px', color: '#9ca3af' }}>No hay registros de asistencia</td></tr>
-              ) : pagAsistencia.itemsPagina.map(a => (
+              ) : asistencia.map(a => (
                 <tr key={a.id_asistencia} style={{ borderBottom: '1px solid #f3f4f6' }}>
                   <td style={{ padding: '14px 16px', fontSize: '14px', color: '#6b7280' }}>{formatDateShort(a.fecha)}</td>
                   <td style={{ padding: '14px 16px', fontSize: '14px', color: '#1f2937', fontWeight: '500' }}>{a.socio_nombre ?? '—'}</td>

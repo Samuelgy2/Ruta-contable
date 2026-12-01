@@ -1,5 +1,5 @@
-import React, { useState, useCallback, useEffect } from 'react';
-import { usePaginacion } from '../../hooks/usePaginacion';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
+import { usePaginacionServidor } from '../../hooks/usePaginacionServidor';
 import { Paginacion } from '../../components/ui/Paginacion';
 import { useCategories } from '../../hooks/useCategories';
 import { formatCurrency, formatDateShort, hoyLocal } from '../../utils/format';
@@ -117,11 +117,15 @@ function formatFechaMask(value: string): string {
   return digits;
 }
 
+// Devuelve 'YYYY-MM-DD' sólo si la fecha está completa y existe en el calendario;
+// una fecha a medio escribir o imposible (31/02) no filtra.
 function parseFechaInput(value: string): string | null {
   const match = value.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
   if (!match) return null;
   const [, dd, mm, aaaa] = match;
-  return `${aaaa}-${mm}-${dd}`; // 'YYYY-MM-DD', comparable con t.fecha
+  const iso = `${aaaa}-${mm}-${dd}`;
+  const fecha = new Date(`${iso}T00:00:00Z`);
+  return !isNaN(fecha.getTime()) && fecha.toISOString().slice(0, 10) === iso ? iso : null;
 }
 
 // ─── Componente principal ─────────────────────────────────────────────────────
@@ -147,25 +151,60 @@ export function AdminTransactions({ onNavigate }: AdminTransactionsProps) {
     backgroundColor: 'white',
   };
 
-  // ── Cargar transacciones desde la BD ────────────────────────────────────────
+  // ── Filtros y paginación: los resuelve el backend ───────────────────────────
+  const pagTransacciones = usePaginacionServidor();
+  const { pagina, tamano, setTotal, reiniciar } = pagTransacciones;
+
+  const inicioISO = parseFechaInput(fechaInicio);
+  const finISO    = parseFechaInput(fechaFin);
+  const rangoInvalido = !!inicioISO && !!finISO && finISO < inicioISO; // RF-028 RN-006.2
+
+  // El texto de búsqueda viaja al servidor: se espera a que se deje de escribir.
+  const [busqueda, setBusqueda] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => { setBusqueda(searchTerm.trim()); reiniciar(); }, 400);
+    return () => clearTimeout(t);
+  }, [searchTerm, reiniciar]);
+
+  // ── Cargar la página actual desde la BD ─────────────────────────────────────
+  // Evita que una respuesta lenta pise a otra más reciente.
+  const peticion = useRef(0);
+
   const fetchTransactions = useCallback(async () => {
-    setLoading(true);
+    const id = ++peticion.current;
+
+    // Un rango invertido no se consulta: el backend lo rechaza y la tabla queda vacía.
+    if (rangoInvalido) {
+      setTransactions([]);
+      setTotal(0);
+      setLoading(false);
+      return;
+    }
+
+    const qs = new URLSearchParams({ page: String(pagina), limit: String(tamano) });
+    if (filterType !== 'all') qs.set('tipo', filterType);
+    if (busqueda)  qs.set('search', busqueda);
+    if (inicioISO) qs.set('fechaInicio', inicioISO);
+    if (finISO)    qs.set('fechaFin', finISO);
+
     try {
-      const res = await fetch(`${API_URL}/transactions`, {
+      const res = await fetch(`${API_URL}/transactions?${qs.toString()}`, {
         headers: { Authorization: `Bearer ${getToken()}` },
       });
       const json = await res.json();
+      if (id !== peticion.current) return;
       if (json.success) {
         setTransactions(json.data);
+        setTotal(json.paginacion?.total ?? json.data.length);
       } else {
-        showToast('Error al cargar transacciones', 'error');
+        showToast(json.message ?? 'Error al cargar transacciones', 'error');
       }
     } catch {
-      showToast('No se pudo conectar con el servidor', 'error');
+      if (id === peticion.current) showToast('No se pudo conectar con el servidor', 'error');
     } finally {
-      setLoading(false);
+      if (id === peticion.current) setLoading(false);
     }
-  }, []);
+  }, [pagina, tamano, filterType, busqueda, inicioISO, finISO, rangoInvalido, setTotal]);
 
   useEffect(() => { void fetchTransactions(); }, [fetchTransactions]);
 
@@ -201,30 +240,6 @@ export function AdminTransactions({ onNavigate }: AdminTransactionsProps) {
     </div>
   );
 
-  // ── Filtros ────────────────────────────────────────────────────────────────
-  const inicioISO = parseFechaInput(fechaInicio);
-  const finISO    = parseFechaInput(fechaFin);
-  const rangoInvalido = !!inicioISO && !!finISO && finISO < inicioISO; // RF-028 RN-006.2
-
-  const filteredTransactions = transactions
-    .filter(t => {
-      if (filterType === 'all') return true;
-      const tipoFront = t.tipo === 'ingreso' ? 'income' : 'expense';
-      return tipoFront === filterType;
-    })
-    .filter(t =>
-      (t.descripcion ?? '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (t.categoria_nombre ?? '').toLowerCase().includes(searchTerm.toLowerCase())
-    )
-    .filter(t => {
-      // RF-028: consultar transacciones por rango de fechas (dd/mm/aaaa)
-      const fechaTransaccion = t.fecha.slice(0, 10); // 'YYYY-MM-DD'
-      if (inicioISO && fechaTransaccion < inicioISO) return false;
-      if (finISO    && fechaTransaccion > finISO)    return false;
-      return true;
-    });
-
-  const pagTransacciones = usePaginacion(filteredTransactions);
   const availableCategories = categories.filter(c => c.active && c.type === form.type);
 
   // ── Submit → POST /api/transactions ────────────────────────────────────────
@@ -257,6 +272,7 @@ export function AdminTransactions({ onNavigate }: AdminTransactionsProps) {
       }
       showToast('Transacción registrada correctamente', 'success');
       closeForm();
+      reiniciar();              // la transacción nueva aparece en la primera página
       void fetchTransactions(); // recargar tabla
       // Esta vista no pasa por el cliente axios, así que avisa a mano al bus
       // para que el resumen y las notificaciones se actualicen.
@@ -477,7 +493,7 @@ export function AdminTransactions({ onNavigate }: AdminTransactionsProps) {
               Gestión de Transacciones
             </h3>
             <p style={{ color: '#6b7280', margin: 0, fontSize: '14px' }}>
-              {filteredTransactions.length} transacciones registradas en el sistema
+              {pagTransacciones.total} transacciones registradas en el sistema
             </p>
           </div>
           <button
@@ -514,7 +530,7 @@ export function AdminTransactions({ onNavigate }: AdminTransactionsProps) {
           </div>
           <select
             value={filterType}
-            onChange={e => setFilterType(e.target.value as 'all' | 'income' | 'expense')}
+            onChange={e => { setFilterType(e.target.value as 'all' | 'income' | 'expense'); reiniciar(); }}
             style={{
               padding: '10px 14px', border: '1.5px solid #e5e7eb', borderRadius: '10px',
               fontSize: '14px', outline: 'none', backgroundColor: 'white',
@@ -535,7 +551,7 @@ export function AdminTransactions({ onNavigate }: AdminTransactionsProps) {
               placeholder="dd/mm/aaaa"
               maxLength={10}
               value={fechaInicio}
-              onChange={e => setFechaInicio(formatFechaMask(e.target.value))}
+              onChange={e => { setFechaInicio(formatFechaMask(e.target.value)); reiniciar(); }}
               style={{
                 padding: '9px 14px', border: '1.5px solid #e5e7eb', borderRadius: '10px',
                 fontSize: '14px', outline: 'none', backgroundColor: 'white', color: '#374151',
@@ -551,7 +567,7 @@ export function AdminTransactions({ onNavigate }: AdminTransactionsProps) {
               placeholder="dd/mm/aaaa"
               maxLength={10}
               value={fechaFin}
-              onChange={e => setFechaFin(formatFechaMask(e.target.value))}
+              onChange={e => { setFechaFin(formatFechaMask(e.target.value)); reiniciar(); }}
               style={{
                 padding: '9px 14px', border: '1.5px solid #e5e7eb', borderRadius: '10px',
                 fontSize: '14px', outline: 'none', backgroundColor: 'white', color: '#374151',
@@ -562,7 +578,7 @@ export function AdminTransactions({ onNavigate }: AdminTransactionsProps) {
           {(fechaInicio || fechaFin) && (
             <button
               type="button"
-              onClick={() => { setFechaInicio(''); setFechaFin(''); }}
+              onClick={() => { setFechaInicio(''); setFechaFin(''); reiniciar(); }}
               style={{
                 padding: '9px 14px', border: '1.5px solid #e5e7eb', borderRadius: '10px',
                 fontSize: '13px', backgroundColor: 'white', color: '#6b7280', cursor: 'pointer',
@@ -605,7 +621,7 @@ export function AdminTransactions({ onNavigate }: AdminTransactionsProps) {
                 </tr>
               </thead>
               <tbody>
-                {filteredTransactions.length === 0 ? (
+                {transactions.length === 0 ? (
                   <tr>
                     <td colSpan={8} style={{ textAlign: 'center', padding: '48px', color: '#9ca3af' }}>
                       <div style={{ fontSize: '24px' }}>📭</div>
@@ -613,7 +629,7 @@ export function AdminTransactions({ onNavigate }: AdminTransactionsProps) {
                     </td>
                   </tr>
                 ) : (
-                  pagTransacciones.itemsPagina.map(t => (
+                  transactions.map(t => (
                     <tr
                       key={t.id}
                       style={{ borderBottom: '1px solid #f3f4f6' }}
